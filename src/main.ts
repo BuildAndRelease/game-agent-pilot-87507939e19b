@@ -1,6 +1,13 @@
 import "./style.css";
-import type { StarsGame as StarsGameInstance } from "./game/scenes/stars";
-import { applyFinishedRun, createEmptyProgress } from "./game/domain/progress";
+import type {
+  HudState,
+  PlatformerGame as PlatformerGameInstance,
+} from "./game/scenes/platformer";
+import {
+  applyFinishedRun,
+  createEmptyProgress,
+  type FinishedRunResult,
+} from "./game/domain/progress";
 import { PlatformClient, PlatformError } from "./platform/client";
 import { LoginSDK } from "./platform/ms-web-sdk";
 import { GameAssets } from "./platform/game-assets";
@@ -52,7 +59,9 @@ const sendCodeButton = element<HTMLButtonElement>("#send-code");
 const loginSubmit = element<HTMLButtonElement>("#login-submit");
 const loginMessage = element<HTMLElement>("#login-message");
 const identityBadge = element<HTMLElement>("#identity-badge");
+const roundLevel = element<HTMLOutputElement>("#round-level");
 const roundScore = element<HTMLOutputElement>("#round-score");
+const roundLives = element<HTMLOutputElement>("#round-lives");
 const roundTime = element<HTMLOutputElement>("#round-time");
 const bestScore = element<HTMLOutputElement>("#best-score");
 const completedRuns = element<HTMLOutputElement>("#completed-runs");
@@ -83,7 +92,7 @@ let client: PlatformClient;
 let context: GameContext;
 let loginSDK: LoginSDK | undefined;
 let saveAdapter: SaveAdapter | undefined;
-let activeGame: StarsGameInstance | undefined;
+let activeGame: PlatformerGameInstance | undefined;
 let formalSession: GameSession | undefined;
 let joinedActivities: GameActivitySummary[] = [];
 let selectedActivityID = "";
@@ -291,23 +300,29 @@ async function submitLogin(event: SubmitEvent) {
   }
 }
 
-async function persistFormalRun(durationMS: number) {
+function clearStatusText(result: FinishedRunResult): string {
+  return result.cleared
+    ? `通关成功！得分 ${result.score}（金币 ${result.coins}）`
+    : `冒险结束，得分 ${result.score}（金币 ${result.coins}）`;
+}
+
+async function persistFormalRun(result: FinishedRunResult) {
   if (!saveAdapter || !formalSession) return;
   startGameButton.disabled = true;
   retrySaveButton.hidden = true;
   setSaveStatus("正在保存游戏进度…");
   try {
-    const saved = await saveAdapter.saveFinished(durationMS);
+    const saved = await saveAdapter.saveFinished(result);
     currentData = saved.data;
     renderData(currentData);
-    gameStatus.textContent = "收集完成！游戏进度已保存。";
+    gameStatus.textContent = `${clearStatusText(result)} · 进度已保存。`;
     setSaveStatus(
       `已保存 · 最高分 ${saved.data.leaderboard.value} · 已完成 ${saved.data.state.completed_runs} 局`,
     );
   } catch (error) {
     currentData = saveAdapter.getData();
     renderData(currentData);
-    gameStatus.textContent = "收集完成，但游戏进度尚未保存。";
+    gameStatus.textContent = `${clearStatusText(result)} · 进度尚未保存。`;
     setSaveStatus(userFacingSaveError(error), true);
     retrySaveButton.hidden = !saveAdapter.hasPendingSave();
     if (error instanceof PlatformError && error.status === 401) {
@@ -329,7 +344,7 @@ async function retrySave() {
     renderData(currentData);
     retrySaveButton.hidden = true;
     startGameButton.disabled = false;
-    gameStatus.textContent = "收集完成！游戏进度已保存。";
+    gameStatus.textContent = "游戏进度已保存。";
     setSaveStatus(
       `已保存 · 最高分 ${saved.data.leaderboard.value} · 已完成 ${saved.data.state.completed_runs} 局`,
     );
@@ -645,40 +660,47 @@ async function submitRewardAddress(event: SubmitEvent) {
   }
 }
 
+function renderHud(hud: HudState) {
+  roundLevel.value = `${hud.levelId} ${hud.levelName}`;
+  roundScore.value = String(hud.coins);
+  roundLives.value =
+    "♥".repeat(Math.max(0, hud.lives)) +
+    "♡".repeat(Math.max(0, hud.maxLives - hud.lives));
+  roundTime.value = String(hud.timeLeft);
+  if (hud.message) gameStatus.textContent = hud.message;
+}
+
 async function prepareGame() {
   if (identityMode === "formal" && saveAdapter?.hasPendingSave()) return;
   activeGame?.destroy();
-  roundScore.value = "0 / 6";
-  roundTime.value = "30 秒";
+  roundLevel.value = "1-1 青翠草原";
+  roundScore.value = "0";
+  roundLives.value = "♥♥♥";
+  roundTime.value = "99";
   startGameButton.disabled = true;
   startGameButton.textContent = "重新开始";
-  gameStatus.textContent = "点击开始收集。";
+  gameStatus.textContent = "点击开始冒险。";
   retrySaveButton.hidden = true;
-  const { StarsGame } = await import("./game/scenes/stars");
-  activeGame = new StarsGame(gameContainer, {
+  const { PlatformerGame } = await import("./game/scenes/platformer");
+  activeGame = new PlatformerGame(gameContainer, {
     onReady() {
       startGameButton.disabled = false;
     },
-    onProgress(count, seconds) {
-      roundScore.value = `${count} / 6`;
-      roundTime.value = `${seconds} 秒`;
+    onProgress(hud) {
+      renderHud(hud);
     },
-    onFinish(won, durationMS) {
+    onFinish(result) {
       startGameButton.disabled = true;
-      if (!won) {
-        gameStatus.textContent = "时间到了，再试一次吧。";
-        startGameButton.disabled = false;
-        return;
-      }
+      startGameButton.textContent = "再来一局";
       if (identityMode === "guest") {
-        currentData = applyFinishedRun(currentData, durationMS);
+        currentData = applyFinishedRun(currentData, result);
         renderData(currentData);
-        gameStatus.textContent = "收集完成！";
+        gameStatus.textContent = clearStatusText(result);
         setSaveStatus("游客成绩仅本次有效，不保存、不参与排行榜。");
         startGameButton.disabled = false;
         return;
       }
-      void persistFormalRun(durationMS);
+      void persistFormalRun(result);
     },
   });
 }
@@ -686,7 +708,7 @@ async function prepareGame() {
 function beginRound() {
   if (!activeGame) return;
   startGameButton.disabled = true;
-  gameStatus.textContent = "点击亮起的星星。";
+  gameStatus.textContent = "左右移动、顶砖块、踩敌人，冲向终点旗杆！";
   activeGame.begin();
 }
 

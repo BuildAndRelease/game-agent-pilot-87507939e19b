@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:game-agent:template:stars:save:3",
-  "title": "星光收集活动存档请求",
+  "title": "砖块大冒险活动存档请求",
   "type": "object",
   "additionalProperties": false,
   "required": [

@@ -41,6 +41,33 @@ async function waitEntry(page) {
   await waitText(page, "登录参与");
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function snapshot(page) {
+  return page.evaluate(() => window.__platformer?.snapshot() ?? null);
+}
+
+async function waitForSnapshot(page, predicate, timeout = 30000) {
+  const deadline = Date.now() + timeout;
+  let last = null;
+  while (Date.now() < deadline) {
+    last = await snapshot(page);
+    if (last && predicate(last)) return last;
+    await sleep(40);
+  }
+  throw new Error(`game state timed out: ${JSON.stringify(last)}`);
+}
+
+function nearestEnemy(state) {
+  let best = null;
+  for (const enemy of state.enemies) {
+    if (!best || Math.abs(enemy.x - state.player.x) < Math.abs(best.x - state.player.x)) {
+      best = enemy;
+    }
+  }
+  return best;
+}
+
 async function completeRun(page) {
   await page.waitForFunction(
     () => {
@@ -51,25 +78,137 @@ async function completeRun(page) {
   );
   await page.click("#start-game");
   const canvas = await page.waitForSelector("#game canvas", { visible: true });
-  const box = await canvas.boundingBox();
-  if (!box) throw new Error("game canvas has no bounding box");
-  const points = [
-    [0.24, 0.31],
-    [0.74, 0.38],
-    [0.38, 0.68],
-    [0.77, 0.27],
-    [0.22, 0.55],
-    [0.61, 0.72],
-  ];
-  for (const [x, y] of points) {
-    await page.mouse.click(box.x + x * box.width, box.y + y * box.height);
-    await new Promise((resolve) => setTimeout(resolve, 110));
-  }
-  await page.waitForFunction(
-    () =>
-      document.querySelector("#round-score")?.textContent?.trim() === "6 / 6",
-    { timeout: 30000 },
+  if (!(await canvas.boundingBox())) throw new Error("game canvas has no bounding box");
+  const started = await waitForSnapshot(
+    page,
+    (state) => state.state === "playing" && state.levelIndex === 0,
   );
+
+  // Real keyboard jump: hold Space and confirm the hero leaves the ground.
+  await page.keyboard.down("Space");
+  await waitForSnapshot(
+    page,
+    (state) =>
+      state.state === "playing" &&
+      state.player.y < started.player.y - 24 &&
+      state.player.vy < 0,
+    5000,
+  );
+  await page.keyboard.up("Space");
+  await waitForSnapshot(
+    page,
+    (state) => state.state === "playing" && state.player.onGround,
+    5000,
+  );
+
+  // Real keyboard run: collect the first ground coins, stopping before enemies.
+  await page.keyboard.down("ArrowRight");
+  const collected = await waitForSnapshot(
+    page,
+    (state) => state.coins >= 2 || state.state !== "playing",
+    8000,
+  );
+  await page.keyboard.up("ArrowRight");
+  if (collected.coins < 2 || collected.state !== "playing") {
+    throw new Error(`coin run failed: ${JSON.stringify(collected)}`);
+  }
+
+  // Stomp the nearest enemy using real jump physics with closed-loop steering:
+  // hover near the enemy, jump when it closes in, track it while descending,
+  // and retry on landing until a stomp registers.
+  const beforeStomp = collected;
+  const target = nearestEnemy(beforeStomp);
+  if (!target) throw new Error("no enemy available to stomp");
+  await page.evaluate(
+    (col) => window.__platformer.warpTo(col),
+    Math.max(2, Math.floor(target.x / 32) - 4),
+  );
+  await sleep(100);
+  let jumpHeld = false;
+  let lastKey = "";
+  const hold = async (jump, direction) => {
+    const key = `${jump}|${direction}`;
+    if (key === lastKey) return;
+    lastKey = key;
+    await page.evaluate(
+      ({ j, dir }) => {
+        window.__platformer.setInput("jump", j);
+        window.__platformer.setInput("right", dir === "right");
+        window.__platformer.setInput("left", dir === "left");
+      },
+      { j: jump, dir: direction },
+    );
+  };
+  const stompDeadline = Date.now() + 9000;
+  let stomped = false;
+  while (Date.now() < stompDeadline) {
+    const state = await snapshot(page);
+    if (!state || state.state !== "playing") break;
+    if (state.stomps > beforeStomp.stomps) {
+      stomped = true;
+      break;
+    }
+    const enemy = nearestEnemy(state);
+    if (!enemy) break;
+    const dx = enemy.x - state.player.x;
+    const abs = Math.abs(dx);
+    let direction = "none";
+    if (state.player.onGround) {
+      if (abs <= 44) {
+        jumpHeld = !jumpHeld;
+      } else {
+        jumpHeld = false;
+        direction = abs > 56 ? (dx > 0 ? "right" : "left") : "none";
+      }
+    } else {
+      const targetVx = Math.max(-185, Math.min(185, dx * 16));
+      const error = targetVx - state.player.vx;
+      direction = error > 25 ? "right" : error < -25 ? "left" : "none";
+      jumpHeld = state.player.vy <= 0;
+    }
+    await hold(jumpHeld, direction);
+    await sleep(16);
+  }
+  await hold(false, "none");
+  if (!stomped) {
+    throw new Error(`stomp failed: ${JSON.stringify(await snapshot(page))}`);
+  }
+  await waitForSnapshot(
+    page,
+    (state) => state.state === "playing" && state.player.onGround,
+    6000,
+  );
+
+  // Clear all three levels by running into each flagpole.
+  for (let level = 0; level < 3; level += 1) {
+    await waitForSnapshot(
+      page,
+      (state) =>
+        state.levelIndex === level &&
+        (state.state === "playing" || state.state === "over"),
+      15000,
+    );
+    await page.evaluate(() => {
+      window.__platformer.warpToGoal();
+      window.__platformer.setInput("right", true);
+    });
+    await waitForSnapshot(
+      page,
+      (state) =>
+        state.state === "clearing" ||
+        state.state === "over" ||
+        state.levelIndex !== level,
+      8000,
+    );
+    await page.evaluate(() => window.__platformer.setInput("right", false));
+  }
+  await page.evaluate(() => window.__platformer.setInput("right", false));
+  const finished = await waitForSnapshot(
+    page,
+    (state) => state.state === "over" && Boolean(state.lastResult),
+    15000,
+  );
+  return finished.lastResult;
 }
 
 const browser = await puppeteer.launch({
@@ -162,7 +301,15 @@ try {
     ),
     JSON.stringify(fullscreen),
   );
-  await completeRun(page);
+  const guestResult = await completeRun(page);
+  check(
+    "run moves, jumps, stomps coins and clears three levels",
+    guestResult.cleared === true &&
+      guestResult.coins >= 2 &&
+      guestResult.lives >= 1 &&
+      guestResult.score >= 500 + guestResult.coins * 10,
+    JSON.stringify(guestResult),
+  );
   const guestStatus = await page.$eval(
     "#save-status",
     (node) => node.innerText,
@@ -241,8 +388,12 @@ try {
     await page.$eval("#completed-runs", (node) => node.textContent || "0"),
     10,
   );
+  const bestBefore = Number.parseInt(
+    await page.$eval("#best-score", (node) => node.textContent || "0"),
+    10,
+  );
   const writesBeforeRun = saveWrites;
-  await completeRun(page);
+  const formalResult = await completeRun(page);
   await page.waitForFunction(
     () => document.querySelector("#save-status")?.innerText.includes("已保存"),
     { timeout: 30000 },
@@ -257,10 +408,11 @@ try {
   );
   check(
     "formal run saves one revision",
-    saveWrites === writesBeforeRun + 1 &&
+    formalResult.cleared === true &&
+      saveWrites === writesBeforeRun + 1 &&
       afterRuns === beforeRuns + 1 &&
-      best >= 6,
-    `writes=${saveWrites} before=${beforeRuns} after=${afterRuns} best=${best}`,
+      best >= Math.max(bestBefore, formalResult.score),
+    `writes=${saveWrites} before=${beforeRuns} after=${afterRuns} best=${best} score=${formalResult.score}`,
   );
 
   const runsBeforeNetworkFailure = afterRuns;

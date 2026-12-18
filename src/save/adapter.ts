@@ -6,7 +6,11 @@ import type {
   SaveRecord,
   SaveRequest,
 } from "../platform/types";
-import { applyFinishedRun, createEmptyProgress } from "../game/domain/progress";
+import {
+  applyFinishedRun,
+  createEmptyProgress,
+  type FinishedRunResult,
+} from "../game/domain/progress";
 
 interface PendingSave {
   request: SaveRequest;
@@ -36,9 +40,9 @@ export class SaveAdapter {
     return { exists: true, data: this.data };
   }
 
-  async saveFinished(durationMS: number): Promise<SaveRecord> {
+  async saveFinished(result: FinishedRunResult): Promise<SaveRecord> {
     if (this.pending) return this.retryPending();
-    this.data = applyFinishedRun(this.data, durationMS);
+    this.data = applyFinishedRun(this.data, result);
     this.pending = {
       request: {
         save_slot: "default",

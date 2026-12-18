@@ -530,6 +530,84 @@ body[data-screen="game"] .game-footer .secondary {
   color: #f7f1d7;
 }
 
+body[data-screen="game"] #round-lives {
+  color: #ff8a8a;
+  letter-spacing: 1px;
+}
+
+/* Touch-friendly virtual pad overlays the gameplay canvas. */
+.pad-controls {
+  position: absolute;
+  z-index: 11;
+  right: 0;
+  /* Keep the pads clear of the bottom settlement text and action button. */
+  bottom: max(112px, calc(env(safe-area-inset-bottom) + 104px));
+  left: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 0 max(18px, env(safe-area-inset-right)) 0 max(18px, env(safe-area-inset-left));
+  pointer-events: none;
+}
+
+.pad-group {
+  display: flex;
+  gap: 14px;
+  pointer-events: none;
+}
+
+.pad-button {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border: 2px solid rgb(255 246 213 / 58%);
+  border-radius: 50%;
+  background: rgb(4 15 12 / 44%);
+  color: #fff6d5;
+  font: inherit;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  backdrop-filter: blur(6px);
+}
+
+.pad-button.is-pressed {
+  border-color: #f0d477;
+  background: rgb(233 200 111 / 78%);
+  color: #17231c;
+  transform: scale(0.94);
+}
+
+.pad-jump {
+  width: 78px;
+  height: 78px;
+  font-size: 20px;
+}
+
+@media (max-height: 520px) {
+  .pad-button {
+    width: 52px;
+    height: 52px;
+    font-size: 18px;
+  }
+
+  .pad-jump {
+    width: 62px;
+    height: 62px;
+  }
+
+  .pad-controls {
+    bottom: max(72px, calc(env(safe-area-inset-bottom) + 64px));
+  }
+}
+
 .game-footer {
   display: flex;
   align-items: center;
@@ -611,6 +689,35 @@ body[data-screen="game"] .game-footer .secondary {
 
   .game-actions button {
     width: 100%;
+  }
+
+  /* In-game overlay: keep status text beside the action button and below
+     the virtual pad so the jump button never covers it on phones. */
+  body[data-screen="game"] .game-footer {
+    flex-direction: row;
+    align-items: flex-end;
+    gap: 10px;
+  }
+
+  body[data-screen="game"] .game-footer > div:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  body[data-screen="game"] .game-actions {
+    flex: 0 0 auto;
+  }
+
+  body[data-screen="game"] .game-footer .primary {
+    width: auto;
+  }
+
+  body[data-screen="game"] .game-actions {
+    flex-direction: row;
+  }
+
+  body[data-screen="game"] .game-actions button {
+    width: auto;
   }
 }
 
